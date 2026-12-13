@@ -12,6 +12,7 @@ option(PERSISTENT_KEYS "Enable storage of persistent signature keys" OFF)
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 option(ENABLE_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
 option(INSTALL_VCPKG_LICENSES "Installs license files from vcpkg deps which require it" OFF)
+option(FUZZER "Build the libFuzzer fuzz driver (requires Clang)" OFF)
 
 include(CheckCXXCompilerFlag)
 include(CMakeFindDependencyMacro)
@@ -52,7 +53,8 @@ if (ENABLE_SANITIZERS)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SANITIZER_FLAGS}")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SANITIZER_FLAGS}")
     # Disable STL container annotations to avoid mismatch with dependencies built without ASAN
-    add_definitions(-D_DISABLE_STRING_ANNOTATION=1 -D_DISABLE_VECTOR_ANNOTATION=1)
+    add_definitions(-D_DISABLE_STL_ANNOTATION=1) # all annotated types, MSVC 14.38+
+    add_definitions(-D_DISABLE_STRING_ANNOTATION=1 -D_DISABLE_VECTOR_ANNOTATION=1) # toolsets predating the umbrella macro
     # Find ASAN runtime DLL for copying to test directories
     get_filename_component(COMPILER_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set(ASAN_RUNTIME_DLL "${COMPILER_DIR}/clang_rt.asan_dynamic-x86_64.dll" CACHE FILEPATH "Path to ASAN runtime DLL")
@@ -63,6 +65,16 @@ if (ENABLE_SANITIZERS)
     endif()
     message(STATUS "Sanitizers enabled: address")
   endif()
+endif()
+
+# Coverage instrumentation for the fuzz driver and everything it links
+if (FUZZER)
+  if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "FUZZER requires Clang for libFuzzer")
+  endif()
+
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=fuzzer-no-link")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=fuzzer-no-link")
 endif()
 
 find_package(OpenSSL REQUIRED)
@@ -162,8 +174,8 @@ if (DEFINED EMSCRIPTEN)
   add_executable(${LIB_NAME} ${LIB_HEADERS} ${LIB_SOURCES})
 
   set(OPTIMIZATION "-O3")
-  set(CONFIG "-sWASM=1 -sWASM_BIGINT -sENVIRONMENT=web -sMODULARIZE -sALLOW_MEMORY_GROWTH")
-  set(EXPORTS "-sEXPORT_ES6=1 -sEXPORT_NAME=DaveModuleFactory -sEXPORTED_RUNTIME_METHODS='[\"ccall\"]' -sEXPORTED_FUNCTIONS='[\"_malloc\", \"_free\"]'")
+  set(CONFIG "-sWASM=1 -sENVIRONMENT=web -sMODULARIZE -sALLOW_MEMORY_GROWTH")
+  set(EXPORTS "-sEXPORT_ES6=1 -sEXPORT_NAME=DaveModuleFactory -sEXPORTED_RUNTIME_METHODS='[\"ccall\", \"HEAPU8\"]' -sEXPORTED_FUNCTIONS='[\"_malloc\", \"_free\"]'")
 
   set(COMPILE_FLAGS "${OPTIMIZATION}")
   set(LINK_FLAGS "${OPTIMIZATION} ${CONFIG} ${EXPORTS} -lembind --no-entry --whole-archive --emit-tsd libdave.d.ts")
@@ -177,10 +189,31 @@ else()
     # Whithout this the resulting file is called liblibdave.dylib
     set_target_properties(${LIB_NAME} PROPERTIES OUTPUT_NAME dave)
   endif()
+
+  if (TESTING AND MSVC)
+    target_sources(${LIB_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/test/windows_crt_reporting.cpp)
+  endif()
+
+  if (NOT BUILD_SHARED_LIBS)
+    target_compile_definitions(${LIB_NAME} PUBLIC DAVE_STATIC)
+    set_target_properties(${LIB_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  endif()
 endif()
 
 if (TESTING)
   add_subdirectory(test)
+endif()
+
+if (FUZZER)
+  add_executable(dave_fuzzer afl-driver/src/main.cpp)
+  target_include_directories(
+    dave_fuzzer
+    PRIVATE
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/afl-driver/include
+  )
+  target_link_options(dave_fuzzer PRIVATE -fsanitize=fuzzer)
+  target_link_libraries(dave_fuzzer PRIVATE ${LIB_NAME} MLSPP::mlspp)
 endif()
 
 target_include_directories(

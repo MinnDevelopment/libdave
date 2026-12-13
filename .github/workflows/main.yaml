@@ -18,6 +18,20 @@ defaults:
     shell: bash
 
 jobs:
+  format:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned: different clang-format versions produce different output for
+      # the same style file. Keep in sync with .pre-commit-config.yaml.
+      - name: install clang-format
+        run: pipx install clang-format==22.1.8
+
+      - name: check formatting
+        run: make format-check
+
   debug-test:
     strategy:
       matrix:
@@ -44,9 +58,11 @@ jobs:
         run: make dev-sanitizers BUILD_DIR='${{ env.BUILD_DIR }}'
 
       - name: test
+        timeout-minutes: 10
         run: make dtest BUILD_DIR='${{ env.BUILD_DIR }}' BUILD_TYPE=Debug
 
       - name: test-capi
+        timeout-minutes: 10
         run: make dtest-capi BUILD_DIR='${{ env.BUILD_DIR }}' BUILD_TYPE=Debug
 
   release-build:
@@ -75,10 +91,12 @@ jobs:
         run: make all BUILD_DIR='${{ env.BUILD_DIR }}' BUILD_TYPE=Release
 
       - name: run tests
+        timeout-minutes: 10
         if: ${{ runner.os != 'Windows' }}
         run: make dtest BUILD_DIR='${{ env.BUILD_DIR }}' BUILD_TYPE=Release
 
       - name: run C api tests
+        timeout-minutes: 10
         run: make dtest-capi BUILD_DIR='${{ env.BUILD_DIR }}' BUILD_TYPE=Release
 
       - name: prepare artifacts (install)

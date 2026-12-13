@@ -26,6 +26,13 @@ class Decryptor final : public IDecryptor {
 public:
     using Duration = std::chrono::seconds;
 
+    Decryptor() = default;
+    // The injected clock must outlive the decryptor
+    explicit Decryptor(const IClock& clock)
+      : clock_(clock)
+    {
+    }
+
     virtual ~Decryptor() noexcept = default;
 
     virtual void TransitionToKeyRatchet(
@@ -43,6 +50,7 @@ public:
     virtual size_t GetMaxPlaintextByteSize(MediaType mediaType, size_t encryptedFrameSize) override;
     virtual DecryptorStats GetStats(MediaType mediaType) const override
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         return stats_[mediaType];
     }
 
@@ -59,16 +67,18 @@ private:
     std::unique_ptr<InboundFrameProcessor> GetOrCreateFrameProcessor();
     void ReturnFrameProcessor(std::unique_ptr<InboundFrameProcessor> frameProcessor);
 
-    Clock clock_;
+    mutable std::mutex mutex_;
+
+    Clock defaultClock_;
+    const IClock& clock_{defaultClock_};
     std::deque<CryptorManager> cryptorManagers_;
 
-    std::mutex frameProcessorsMutex_;
     std::vector<std::unique_ptr<InboundFrameProcessor>> frameProcessors_;
 
     TimePoint allowPassThroughUntil_{TimePoint::min()};
 
     TimePoint lastStatsTime_{TimePoint::min()};
-    std::array<DecryptorStats, 2> stats_;
+    std::array<DecryptorStats, 2> stats_{};
 };
 
 } // namespace dave
